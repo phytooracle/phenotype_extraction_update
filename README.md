@@ -1,19 +1,30 @@
 # Phenotype Extraction
 
-This R notebook is written to extract phenotype information from drone imagery using [FieldImageR](https://github.com/OpenDroneMap/FIELDimageR). This repo contains the following:
+Extracts plot-level phenotypes from drone orthomosaics using [FIELDimageR](https://github.com/OpenDroneMap/FIELDimageR): vegetation indices, canopy cover, plant height and canopy volume. Works with Metashape and Pix4D outputs.
 
-- Shapefile: `shapefile\` containing the spatial polygons representing field plots. 
-- Fieldmap: `fieldmaps\` containing the spatial organization of field plots.
-- R notebooks: `install_fieldimager.R, create_fieldmap.Rmd, create_shapefile.Rmd, extract_all_phenotypes_fieldimager.R`
+| File | What it does |
+|---|---|
+| `R/install_fieldimager.R` | Installs the packages |
+| `R/create_fieldmap.Rmd` | Fieldbook to fieldmap |
+| `R/create_shapefile.Rmd` | Plot boundaries |
+| `R/extract_all_phenotypes_fieldimager.R` | **Runs the extraction** |
+| `R/plot_data.Rmd` | Explore the results |
+| `R/generate_report.Rmd` | PDF report |
+| `config/template.R` | Settings to copy for each trial |
+| `R/find_flights.R` | Where the files are for each processing software |
+| `R/extract_functions.R`, `R/load_results.R` | Functions used by the scripts above |
+| `tests/test_pipeline.R` | Tests |
 
-We will use these files to test FieldImageR
+> **This repository is public.** Do not commit field data. `.gitignore` blocks fieldmaps, shapefiles, outputs, figures and trial configs, apart from the 2024 maize example.
 
 # Table of Contents
 
 - [Download the GitHub repo](#download-the-github-repo)
 - [Install FieldImageR](#install-fieldimager)
 - [Create fieldmap and shapefile](#create-fieldmap-and-shapefile)
-- [Run phenotype extraction script](#run-phenotype-extraction-script)
+- [Run phenotype extraction](#run-phenotype-extraction)
+- [Output](#output)
+- [Add a new folder layout](#add-a-new-folder-layout)
 
 ## Download the GitHub repo
 
@@ -36,24 +47,56 @@ In RStudio, set the working directory to this copied path:
 ![Alt text](img/home_dir.png?raw=true "Title")
 
 ## Install FieldImageR
-To install FieldImageR, FieldImageR.Extra, and dependencies, run the ```install_fieldimager.R``` script.
 
-> **Note:** This script will also download red-green-blue (RGB) and digital surface model (DSM) orthomosaics from our 2024 maize trial.
+Run `R/install_fieldimager.R`.
 
 ## Create fieldmap and shapefile
-Before extraction, we must create a fieldmap and shapefile.
 
-To create a fieldmap, run the ```create_fieldmap.Rmd``` notebook.
-
-To create a shapefile, run the ```create_shapefile.Rmd``` notebook.
+Run `R/create_fieldmap.Rmd`, then `R/create_shapefile.Rmd`. The shapefile needs a unique `PlotID` field.
 
 > **Note:** Generating the fieldmap and shapefile is the responsibility of the graduate student or postdoc in charge of the project. These files are generated once per season and shared with the lab member who will be running processing.
 
-## Run phenotype extraction script
-To run phenotype extraction, including vegetation indices, canopy cover, and plant height, run the ```extract_all_phenotypes_fieldimager.R``` file.
+## Run phenotype extraction
 
-> **Note:** Canopy cover and plant height are in metric units, specifically meters due to the input imagery being in the Universal Transverse Mercator (UTM) projection system. 
+1. Copy `config/template.R` to a new file, for example `config/sorghum_2025.R`, and fill it in.
+2. Run it, either way:
+   - **RStudio:** open `R/extract_all_phenotypes_fieldimager.R`, set `config_file` at the top, set the working directory to the project folder, and click Source.
+   - **Terminal:** `Rscript R/extract_all_phenotypes_fieldimager.R config/sorghum_2025.R`
 
-As orthomosaics become available throughout the seasons, you can add them to ```2024_maize_orthos```. Make sure to place RGB orthomosaics in ```2024_maize_orthos/rgb``` and DSM orthomosaics in ```2024_maize_orthos/dsm```. Once both RGB and DSM are added for a new flight, you can extract phenotypes from them using the ```extract_all_phenotypes_fieldimager.R``` file.
+Flights that already have a CSV in `outpath` are skipped, so you can rerun it as new flights arrive. Set `overwrite <- TRUE` to redo them. If a flight fails, no CSV is written; see `processing.log` in the output folder.
 
-> **Note:** You can edit the ```extract_all_phenotypes_fieldimager.R``` file to take inputs from another directory that is not maize specific. For example, ```2024_cotton_orthos```. However, keep in mind that the same subdirectories, ```2024_cotton_orthos/rgb``` and ```2024_cotton_orthos/dsm```, need to be created and populated with data.
+Set `layout` to match how the flight folders are organized:
+
+| `layout` | Files used |
+|---|---|
+| `metashape` | `{flight}/{flight}_ortho-RGB.tif`, `_ortho-MS.tif`, `_DEM-RGB.tif`, `_DEM-MS.tif` |
+| `pix4d` | `3_dsm_ortho/2_mosaic/*_transparent_mosaic_group1.tif`, `3_dsm_ortho/1_dsm/{flight}_dsm.tif`, and `4_index/reflectance/*_reflectance_` `red`, `green`, `red edge` and `nir` `.tif` |
+| `flat` | `rgb/{flight}_transparent_mosaic_group1.tif`, `dsm/{flight}_dsm*.tif` |
+
+## Output
+
+One CSV per flight with one row per plot.
+
+| Columns | Source |
+|---|---|
+| `Red_mean`, `NGRDI_mean`, ... | RGB camera |
+| `AreaPercentage` | Canopy cover (%), RGB camera |
+| `PlantHeight`, `PH.10`, `PH.90` | Mean and percentile height (m) |
+| `PlantBiomass` | Canopy volume (m³) |
+| `MS_NDVI_mean`, `MS_NDRE_mean`, ... | Multispectral camera |
+| `MS_PlantHeight`, ... | Multispectral DEM (Metashape only) |
+
+The two cameras are never combined.
+
+### Results from earlier versions
+
+- **NDVI and NDRE from Pix4D flights** mixed the RGB camera's bands with the MS camera's NIR and red edge. Rerun those flights into a new output folder. The corrected columns start with `MS_`.
+- **`PlantBiomass`** was too small, by a factor that depended on the pixel sizes of the ortho and DSM (16 times when they matched and the aggregation factor was 4). Do not compare old and new values.
+
+## Add a new folder layout
+
+Only `R/find_flights.R` knows about folders and file names. Copy one of the `find_flights_*()` functions, change the paths, add it to `flight_finders` at the bottom of the file, and use its name as `layout` in your config.
+
+## Tests
+
+`Rscript tests/test_pipeline.R` runs every layout on small made-up fields with known answers.
