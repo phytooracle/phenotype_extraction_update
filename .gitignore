@@ -1,0 +1,33 @@
+# THIS REPOSITORY IS PUBLIC. Field data must not be committed.
+# Only the 2024 maize example, which was already public, is allowed.
+/fieldmaps/*
+!/fieldmaps/2024_Maize_Fieldbook.csv
+!/fieldmaps/2024_Maize_Fieldmap.csv
+/shapefile/*
+!/shapefile/2024_maize.*
+!/shapefile/2024_maize_updated.*
+/outputs/
+/figures/
+/2024_maize_orthos/
+
+# Trial settings contain lab server paths
+/config/*
+!/config/template.R
+!/config/example_2024_maize.R
+
+# Data files anywhere else
+*.csv
+!/fieldmaps/2024_Maize_*.csv
+*.xlsx
+*.tif
+*.zip
+
+# R and system files
+.RData
+.Rhistory
+.Rproj.user/
+*.Rproj
+*.nb.html
+*.log
+Rplots.pdf
+.DS_Store

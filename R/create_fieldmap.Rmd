@@ -1,0 +1,224 @@
+---
+title: "Create Field Map from Field Book"
+output: 
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: show
+date: "2024-04-10"
+editor_options: 
+  chunk_output_type: console
+---
+
+# Overview
+
+This notebook converts a fieldbook (plot assignments without spatial information) into a fieldmap (includes split rows and adjusted column numbers for spatial mapping).
+
+**When to use this:**
+- You need to create a fieldmap before generating shapefiles
+- You have split rows in your field that aren't in your fieldbook
+- Your field has regularly spaced skip rows (e.g., every 12 rows has 2 empty rows)
+
+**Workflow:**
+1. Load your fieldbook CSV
+2. Read the number of split row sets (n_split) from the trial config
+3. The script adds empty rows and adjusts column numbers
+4. Outputs a fieldmap CSV ready for shapefile creation
+
+---
+# Configuration
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+```{r load_libraries, message=FALSE}
+library(dplyr)
+library(purrr)
+library(janitor)
+```
+
+---
+# Parameters
+```{r parameters}
+################################################################################
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
+################################################################################
+
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+cfg <- read_config(config_file, needed = c("fieldbook_path"))
+fieldbook_path <- cfg$fieldbook_path
+n_split        <- cfg$n_split
+output_path    <- cfg$fieldmap_path
+stop_if_exists(output_path, "The fieldmap")
+```
+
+---
+# Load and Inspect Fieldbook
+
+```{r load_fieldbook}
+# Check if file exists
+if (!file.exists(fieldbook_path)) {
+  stop(sprintf("Fieldbook not found at: %s", fieldbook_path))
+}
+
+# Load fieldbook
+fieldbook <- read.csv(fieldbook_path, header = TRUE) %>% 
+  clean_names()
+
+# Use the plot number column named in the config
+fieldbook$plot <- fieldbook[[make_clean_names(cfg$plot_col)]]
+missing_cols <- setdiff(c("plot", "range", "column"), names(fieldbook))
+if (length(missing_cols) > 0) {
+  stop("The fieldbook has no column: ", paste(missing_cols, collapse = ", "))
+}
+
+cat(sprintf("Loaded fieldbook with %d plots\n", nrow(fieldbook)))
+cat(sprintf("Column names: %s\n", paste(names(fieldbook), collapse = ", ")))
+cat(sprintf("\nRange: %d to %d\n", min(fieldbook$range), max(fieldbook$range)))
+cat(sprintf("Column: %d to %d\n", min(fieldbook$column), max(fieldbook$column)))
+
+# Preview
+head(fieldbook)
+```
+
+---
+# Process Fieldmap
+## Step 1: Adjust Column Numbers for Split Rows
+When split rows exist, we need to shift column numbers to leave space for them.
+
+```{r adjust_columns}
+if (n_split == 0) {
+  cat("No split rows specified (n_split = 0). Fieldmap = Fieldbook.\n")
+  fieldmap <- fieldbook
+} else {
+  # Calculate spacing between split rows
+  max_col <- max(fieldbook$column)
+  between_cols <- max_col / (n_split + 1)
+  
+  cat(sprintf("Original columns: 1 to %d\n", max_col))
+  cat(sprintf("Split rows will be inserted every %.1f columns\n", between_cols))
+  
+  # Adjust column numbers: add 2 columns for each split row set
+  fieldbook <- fieldbook %>%
+    mutate(
+      column = column + 2 * floor((column - 1) / between_cols)
+    )
+
+  cat(sprintf("Adjusted columns: 1 to %d\n", max(fieldbook$column)))
+}
+```
+
+## Step 2: Create New Rows for Split Rows
+
+```{r create_split_rows}
+if (n_split > 0) {
+  # Two empty columns after each block of between_cols planted columns
+  first_empty <- seq_len(n_split) * between_cols + (seq_len(n_split) - 1) * 2 + 1
+  new_rows <- expand.grid(range = sort(unique(fieldbook$range)),
+                          column = sort(c(first_empty, first_empty + 1)))
+
+  # Every empty plot gets its own number, above all the real ones: 9001, 9002, ...
+  first_number <- max(9000, 10^nchar(max(as.numeric(fieldbook$plot), na.rm = TRUE)) *
+                        (max(as.numeric(fieldbook$plot), na.rm = TRUE) >= 9000))
+  new_rows$plot <- as.character(first_number + seq_len(nrow(new_rows)))
+
+  # Format all columns consistently
+  fieldbook <- fieldbook %>%
+    mutate(
+      range = sprintf("%02d", range),
+      column = sprintf("%02d", column),
+      plot = sprintf("%04d", as.numeric(plot))
+    )
+  
+  new_rows <- new_rows %>%
+    mutate(
+      range = sprintf("%02d", range),
+      column = sprintf("%02d", as.numeric(column)),
+            type = "skip"  # Mark these as skip rows
+    )
+  
+  # Combine original fieldbook with new split rows
+  fieldmap <- bind_rows(fieldbook, new_rows) %>%
+    arrange(range, column)
+  
+  cat(sprintf("\nAdded %d split row entries\n", nrow(new_rows)))
+  cat(sprintf("Final fieldmap has %d total entries\n", nrow(fieldmap)))
+  
+} else {
+  fieldmap <- fieldbook
+}
+```
+
+---
+# Preview and Validation
+
+```{r preview_fieldmap}
+# Show a sample of the fieldmap
+cat("\n=== First 20 rows of fieldmap ===\n")
+print(head(fieldmap, 20))
+
+# Summary statistics
+cat("\n=== Fieldmap Summary ===\n")
+cat(sprintf("Total entries: %d\n", nrow(fieldmap)))
+cat(sprintf("Ranges: %d to %d\n", 
+            min(as.numeric(fieldmap$range)), 
+            max(as.numeric(fieldmap$range))))
+cat(sprintf("Columns: %d to %d\n", 
+            min(as.numeric(fieldmap$column)), 
+            max(as.numeric(fieldmap$column))))
+
+if ("type" %in% names(fieldmap)) {
+  cat(sprintf("Skip rows: %d\n", sum(fieldmap$type == "skip", na.rm = TRUE)))
+}
+```
+
+Visual check that column adjustments are correct:
+
+```{r validation, fig.width=10, fig.height=6}
+library(ggplot2)
+
+# Create a simple grid visualization
+fieldmap_numeric <- fieldmap %>%
+  mutate(
+    range_num = as.numeric(range),
+    column_num = as.numeric(column),
+    is_skip = if ("type" %in% names(fieldmap)) {
+      ifelse(type %in% "skip", "Skip", "Plot")
+    } else {
+      "Plot"
+    }
+  )
+
+ggplot(fieldmap_numeric, aes(x = column_num, y = range_num)) +
+  geom_tile(aes(fill = is_skip), color = "white", linewidth = 0.5) +
+  scale_fill_manual(values = c("Plot" = "darkgreen", "Skip" = "lightgray")) +
+  scale_y_reverse() +  # Reverse so range 1 is at top
+  labs(
+    title = "Field Layout Visualization",
+    subtitle = sprintf("Fieldmap with %d split row set(s)", n_split),
+    x = "Column",
+    y = "Range",
+    fill = "Type"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_text(size = 8)
+  )
+```
+
+---
+# Save Fieldmap
+
+```{r save_fieldmap}
+dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
+write.csv(fieldmap, output_path, row.names = FALSE)
+
+cat(sprintf("\n✓ Fieldmap saved to: %s\n", output_path))
+cat("\nNext step: create_shapefile.Rmd, with the same config file\n")
+```
+
+---
+

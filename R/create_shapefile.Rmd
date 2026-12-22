@@ -1,0 +1,346 @@
+---
+title: "Create Shapefile from Orthomosaic"
+output: 
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: show
+date: "`r Sys.Date()`"
+editor_options: 
+  chunk_output_type: console
+---
+
+# Overview
+
+This notebook creates a shapefile defining plot boundaries from an orthomosaic image and a fieldmap.
+
+**Prerequisites:**
+- Orthomosaic image with plants (.tif file)
+- Fieldmap CSV (created using create_fieldmap.Rmd)
+
+**Workflow:**
+1. Load and reduce resolution of orthomosaic for visualization
+2. Interactively select the field area
+3. Remove soil pixels to better visualize plot boundaries
+4. Interactively place four corner points (clockwise from top-left)
+5. Generate shapefile with plot IDs from fieldmap
+6. Save shapefile for use in phenotype extraction
+
+**IMPORTANT:** When placing corner points, follow this sequence:
+- 1st point: Top-left corner
+- 2nd point: Top-right corner  
+- 3rd point: Bottom-right corner
+- 4th point: Bottom-left corner
+(Clockwise from top-left)
+
+---
+# Setup
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+```{r load_libraries, message=FALSE}
+library(FIELDimageR)
+library(FIELDimageR.Extra)
+library(terra)
+library(mapview)
+library(sf)
+library(stars)
+library(dplyr)
+library(janitor)
+```
+
+---
+
+# Configuration
+```{r parameters}
+################################################################################
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
+################################################################################
+
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+source(file.path(project_root, "R/field_layout.R"))
+cfg <- read_config(config_file, needed = c("shapefile_ortho_path"))
+orthomosaic_path   <- cfg$shapefile_ortho_path
+fieldmap_path      <- cfg$fieldmap_path
+aggregation_factor <- cfg$shapefile_aggregation_factor
+output_shapefile   <- cfg$shapefile_path
+starting_corner    <- match.arg(cfg$starting_corner, c("top-left", "top-right",
+                                                       "bottom-left", "bottom-right"))
+field_orientation  <- match.arg(cfg$field_orientation, c("horizontal", "vertical"))
+
+# Checked now so that no drawing is lost, and a shapefile edited in QGIS is safe
+stop_if_exists(output_shapefile, "The shapefile")
+```
+
+`starting_corner` is where the plot with the lowest range and column is, looking
+at the ortho with north up:
+
+```
+  top-left -------- top-right
+      |                 |
+      |     FIELD       |
+      |                 |
+  bottom-left ---- bottom-right
+```
+
+---
+# Step 1: Load and Preview Orthomosaic
+```{r load_orthomosaic}
+# Check if file exists
+if (!file.exists(orthomosaic_path)) {
+  stop(sprintf("Orthomosaic not found at: %s", orthomosaic_path))
+}
+
+# Load orthomosaic
+cat("Loading orthomosaic (this may take a moment for large files)...\n")
+EX1 <- rast(orthomosaic_path)
+
+# Display image information
+cat(sprintf("Image dimensions: %d x %d pixels\n", ncol(EX1), nrow(EX1)))
+cat(sprintf("Number of bands: %d\n", nlyr(EX1)))
+cat(sprintf("CRS: %s\n", substr(crs(EX1), 1, 50)))
+
+# Reduce resolution for faster processing and visualization
+cat(sprintf("\nReducing resolution by factor of %d...\n", aggregation_factor))
+EX1 <- aggregate(EX1, fact = aggregation_factor)
+cat(sprintf("New dimensions: %d x %d pixels\n", ncol(EX1), nrow(EX1)))
+
+# Plot the image
+cat("\nDisplaying orthomosaic...\n")
+plotRGB(EX1, r = 1, g = 2, b = 3, main = "Full Orthomosaic")
+```
+
+---
+
+# Step 2: Crop Area of Interest (Field Boundary)
+**Interactive Step:** 
+- A map viewer will open
+- Draw a polygon around your field
+- Click "Done" when finished
+- The field will be cropped to this area
+
+```{r select_aoi, fig.align = "left"}
+cat("\n=== Opening Interactive Field Selection ===\n")
+cat("Instructions:\n")
+cat("1. Draw a polygon around the entire field area\n")
+cat("2. Click 'Done' when finished\n")
+cat("3. The crop will appear below\n\n")
+
+# Interactive field selection
+aoi <- fieldView(EX1, editor = TRUE)
+
+# Crop to selected area
+EX1.Crop <- crop(EX1, aoi)
+
+# Display cropped field
+cat("\nCropped field area:\n")
+fieldView(EX1.Crop)
+```
+
+---
+# Step 3: Remove Soil (Optional but Recommended)
+Removing soil pixels helps visualize plot boundaries more clearly.
+
+```{r remove_soil}
+cat("\nRemoving soil pixels using HUE index...\n")
+
+EX1.RemSoil <- fieldMask(
+  mosaic = EX1.Crop, 
+  Red = 1, 
+  Green = 2, 
+  Blue = 3, 
+  index = "HUE",
+  plot = TRUE
+)
+
+# Convert to raster for easier handling
+EX1.RemSoil.rast <- rast(EX1.RemSoil$newMosaic)
+
+cat("Soil removal complete. Green pixels = vegetation.\n")
+```
+
+---
+
+# Step 4: Load Fieldmap
+
+```{r load_fieldmap}
+# Check if file exists
+if (!file.exists(fieldmap_path)) {
+  stop(sprintf("Fieldmap not found at: %s\n", fieldmap_path))
+}
+
+# Load fieldmap
+DataTable <- read.csv(fieldmap_path, header = TRUE, check.names = FALSE) %>%
+  clean_names()
+
+cat(sprintf("Loaded fieldmap with %d entries\n", nrow(DataTable)))
+
+# Extract necessary columns
+if (!all(c("plot", "range", "column") %in% names(DataTable))) {
+  stop("Fieldmap must contain 'plot', 'range', and 'column' columns")
+}
+
+DataTable <- DataTable %>%
+  dplyr::select(plot, range, column)
+
+# Plot numbers as they sit in the image (first row = top, first column = left)
+fieldMap <- arrange_plots(DataTable, starting_corner, field_orientation)
+
+cat(sprintf("Starting corner: %s\n", starting_corner))
+cat(sprintf("Field orientation: %s\n", field_orientation))
+
+final_dims <- dim(fieldMap)
+cat(sprintf("\nField grid dimensions: %d rows x %d columns\n", 
+            final_dims[1], final_dims[2]))
+
+# Preview fieldmap structure
+cat("\nFirst few rows and columns of field layout:\n")
+print(fieldMap[1:min(5, nrow(fieldMap)), 1:min(5, ncol(fieldMap))])
+
+cat("\nLast few rows and columns of field layout:\n")
+print(fieldMap[max(1, nrow(fieldMap)-4):nrow(fieldMap), 
+               max(1, ncol(fieldMap)-4):ncol(fieldMap)])
+```
+
+---
+# Step 5: Create Shapefile Interactively
+**Interactive Step:** 
+- A map viewer will open showing your cropped field
+- Click to place **exactly 4 corner points** in this order:
+  1. Top-left corner
+  2. Top-right corner
+  3. Bottom-right corner
+  4. Bottom-left corner
+- The shapefile grid will be generated based on these points
+
+**CRITICAL:** The order of points determines how plots are assigned. Follow the sequence carefully!
+
+```{r create_shapefile, fig.align = "left"}
+cat("\n=== Opening Interactive Shapefile Creator ===\n")
+cat("Instructions:\n")
+cat("1. Click the TOP-LEFT corner of your field\n")
+cat("2. Click the TOP-RIGHT corner\n")
+cat("3. Click the BOTTOM-RIGHT corner\n")
+cat("4. Click the BOTTOM-LEFT corner\n")
+cat("5. The grid will be automatically generated\n\n")
+
+# Get dimensions from fieldmap
+n_cols <- ncol(fieldMap)
+n_rows <- nrow(fieldMap)
+
+cat(sprintf("Creating grid: %d rows x %d columns\n", n_rows, n_cols))
+
+# Interactive shapefile creation
+EX1.Shape <- fieldShape_render(
+  mosaic = EX1.Crop, 
+  ncols = n_cols, 
+  nrows = n_rows, 
+  fieldMap = fieldMap,
+  fieldData = as.data.frame(DataTable),  # adds plot, range and column
+  PlotID = "plot"
+)
+
+cat("\nShapefile grid created successfully!\n")
+```
+
+---
+# Step 6: Visualize and Validate Shapefile
+
+```{r visualize_shapefile}
+cat("\nVisualizing shapefile overlay...\n")
+
+# View shapefile overlaid on image
+fieldView(
+  mosaic = EX1.Crop,
+  fieldShape = EX1.Shape,
+  type = 2,
+  alpha = 0.2
+)
+
+# Display shapefile attributes
+cat("\n=== Shapefile Summary ===\n")
+cat(sprintf("Number of plots: %d\n", nrow(EX1.Shape)))
+cat(sprintf("Columns in shapefile: %s\n", paste(names(EX1.Shape), collapse = ", ")))
+
+# Show first few plots
+cat("\nFirst 10 plots:\n")
+print(head(as.data.frame(EX1.Shape) %>% dplyr::select(-geometry), 10))
+```
+
+---
+# Step 7: Save Shapefile
+
+```{r save_shapefile}
+# Create output directory if needed
+output_dir <- dirname(output_shapefile)
+if (!dir.exists(output_dir) && output_dir != ".") {
+  dir.create(output_dir, recursive = TRUE)
+  cat(sprintf("Created directory: %s\n", output_dir))
+}
+
+# Save shapefile
+cat(sprintf("\nSaving shapefile to: %s\n", output_shapefile))
+
+st_write(
+  EX1.Shape, 
+  dsn = output_shapefile, 
+  driver = "ESRI Shapefile"
+)
+
+cat("\n✓ Shapefile saved successfully!\n")
+cat("\nFiles created:\n")
+cat(sprintf("  - %s (main shapefile)\n", output_shapefile))
+cat(sprintf("  - %s (index file)\n", sub("\\.shp$", ".shx", output_shapefile)))
+cat(sprintf("  - %s (attribute file)\n", sub("\\.shp$", ".dbf", output_shapefile)))
+cat(sprintf("  - %s (projection file)\n", sub("\\.shp$", ".prj", output_shapefile)))
+
+cat("\nNext steps:\n")
+cat("1. Manually adjust plot boundaries in QGIS\n")
+cat("2. Run extract_all_phenotypes_fieldimager.R\n")
+```
+
+---
+
+# Troubleshooting
+
+## Common Issues:
+
+1. **Plots don't align with field:**
+   - Check that you placed corner points in the correct order
+   - Verify fieldmap dimensions match your field layout
+   - Make sure you rotated the fieldmap correctly (split rows should appear in correct positions)
+
+2. **Wrong number of rows/columns:**
+   - Verify your fieldmap includes split rows (if applicable)
+   - Check that n_cols and n_rows match your field layout
+
+3. **Memory issues with large images:**
+   - Increase shapefile_aggregation_factor in the config (e.g., from 8 to 16)
+   - Close other applications to free up RAM
+
+## Quick Diagnostic for plot number:
+
+After creating shapefile, check these plots manually:
+
+1. **Find plot 0101** - Should be in starting_corner position
+2. **Find last plot** - Should be in opposite corner
+3. **Check a middle plot** - Verify numbering follows expected pattern
+
+If incorrect, change starting_corner or field_orientation in the config, re-run the
+Configuration chunk, then Steps 4 and 5. If you already saved the shapefile, delete it first.
+
+### Common Field Orientations:
+
+**Typical East-West (rows run horizontally):**
+```r
+field_orientation <- "horizontal"
+starting_corner <- "bottom-right"  # Most common
+```
+
+**Typical North-South (rows run vertically):**
+```r
+field_orientation <- "vertical"
+starting_corner <- "bottom-left"  # Adjust if needed
+```

@@ -1,0 +1,64 @@
+---
+title: "Drone Phenotype Report"
+output: 
+  html_notebook:
+    toc: true
+    code_folding: show
+date: "`r Sys.Date()`"
+editor_options: 
+  chunk_output_type: console
+---
+
+# Overview
+
+Write a PDF with one page per phenotype: a boxplot by date next to the genotype
+trends. Usually run at the end of the season to share with collaborators.
+
+# Configuration
+
+```{r setup, include=FALSE}
+if (!require("pacman")) install.packages("pacman")
+pacman::p_load(tidyverse, cowplot, janitor)
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(if (file.exists("load_results.R")) "load_results.R" else "R/load_results.R")
+```
+
+```{r config}
+################################################################################
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
+################################################################################
+
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+cfg <- read_config(config_file, needed = c("fieldbook_path"))
+```
+
+# Load Data
+
+```{r load_data}
+loaded <- do.call(load_results, c(list(data_folder = cfg$outpath), cfg[c(
+  "fieldbook_path", "genotype_col", "plot_col", "filter_col", "filter_val",
+  "exclude_dates", "max_ph_90", "rescale")]))
+combine_data <- loaded$all
+plot_data    <- loaded$filtered
+plot_vars    <- loaded$vars
+```
+
+# Generate PDF
+
+```{r generate_pdf}
+dir.create(dirname(cfg$report_pdf), recursive = TRUE, showWarnings = FALSE)
+pdf(cfg$report_pdf, width = cfg$pdf_width, height = cfg$pdf_height)
+
+for (v in plot_vars) {
+  print(cowplot::plot_grid(
+    plot_box(plot_data, v),
+    plot_trend(plot_data, v, cfg$color_col, cfg$linetype_col),
+    labels = c("A", "B"), ncol = 2
+  ))
+}
+
+invisible(dev.off())
+cat(sprintf("PDF written: %s (%d pages)\n",
+            normalizePath(cfg$report_pdf), length(plot_vars)))
+```

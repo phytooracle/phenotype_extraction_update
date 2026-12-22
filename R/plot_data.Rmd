@@ -1,0 +1,94 @@
+---
+title: "Explore Drone Phenotype Data"
+output: 
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: show
+date: "`r Sys.Date()`"
+editor_options: 
+  chunk_output_type: console
+---
+
+# Overview
+
+Explore extracted phenotypes across flight dates. Use this through the season to
+check extraction results.
+
+# Configuration
+
+```{r setup, include=FALSE}
+if (!require("pacman")) install.packages("pacman")
+pacman::p_load(tidyverse, cowplot, janitor)
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(if (file.exists("load_results.R")) "load_results.R" else "R/load_results.R")
+```
+
+```{r config}
+################################################################################
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
+################################################################################
+
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+cfg <- read_config(config_file, needed = c("fieldbook_path"))
+```
+
+# Data Loading
+
+```{r load_data}
+loaded <- do.call(load_results, c(list(data_folder = cfg$outpath), cfg[c(
+  "fieldbook_path", "genotype_col", "plot_col", "filter_col", "filter_val",
+  "exclude_dates", "max_ph_90", "rescale")]))
+combine_data <- loaded$all
+plot_data    <- loaded$filtered
+plot_vars    <- loaded$vars
+```
+
+# Boxplots by Date
+
+All plots. Useful for spotting outliers, sensor issues, or unusual flights.
+
+```{r boxplots, fig.width=12, fig.height=16}
+cowplot::plot_grid(plotlist = map(plot_vars, ~ plot_box(combine_data, .x)), ncol = 3)
+```
+
+# Trend Curves
+
+```{r trends, fig.width=12, fig.height=16}
+cowplot::plot_grid(
+  plotlist = map(plot_vars, ~ plot_trend(plot_data, .x, cfg$color_col, cfg$linetype_col)),
+  ncol = 3
+)
+```
+
+# Field Heatmap
+
+One panel per flight, for spotting spatial patterns.
+
+```{r heatmap, fig.width=12, fig.height=10}
+heatmap_var <- cfg$heatmap_var
+if (all(c("range", "column") %in% names(combine_data)) &&
+    heatmap_var %in% plot_vars) {
+  ggplot(combine_data, aes(factor(column), factor(range), fill = .data[[heatmap_var]])) +
+    geom_tile() +
+    scale_fill_viridis_c(option = "inferno") +
+    facet_wrap(~ date) +
+    theme_bw() +
+    labs(title = heatmap_var, x = "Column", y = "Range")
+} else {
+  message("Heatmap skipped: needs range and column in the results, and heatmap_var")
+}
+```
+
+# Single Variable
+
+```{r single_var, fig.width=10, fig.height=5}
+selected_var <- plot_vars[1]
+
+cowplot::plot_grid(
+  plot_box(combine_data, selected_var),
+  plot_trend(plot_data, selected_var, cfg$color_col, cfg$linetype_col),
+  ncol = 2
+)
+```
