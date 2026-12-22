@@ -53,59 +53,36 @@ library(janitor)
 ---
 
 # Configuration
-**MODIFY THESE VALUES FOR YOUR FIELD:**
 ```{r parameters}
 ################################################################################
-# USER CONFIGURATION
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
 ################################################################################
 
-# Path to orthomosaic image
-orthomosaic_path <- "path/to/orthomosaic.tif"
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+source(file.path(project_root, "R/field_layout.R"))
+cfg <- read_config(config_file, needed = c("shapefile_ortho_path"))
+orthomosaic_path   <- cfg$shapefile_ortho_path
+fieldmap_path      <- cfg$fieldmap_path
+aggregation_factor <- cfg$shapefile_aggregation_factor
+output_shapefile   <- cfg$shapefile_path
+starting_corner    <- match.arg(cfg$starting_corner, c("top-left", "top-right",
+                                                       "bottom-left", "bottom-right"))
+field_orientation  <- match.arg(cfg$field_orientation, c("horizontal", "vertical"))
 
-# Path to fieldmap CSV (output from create_fieldmap.Rmd)
-fieldmap_path <- "fieldmaps/2024_Maize_Fieldmap.csv"
+# Checked now so that no drawing is lost, and a shapefile edited in QGIS is safe
+stop_if_exists(output_shapefile, "The shapefile")
+```
 
-# Resolution reduction factor (higher = faster but lower quality preview)
-# 4 = reduce to 1/4 resolution, 8 = reduce to 1/8 resolution
-# Use 8 for large images, 4 for smaller images
-aggregation_factor <- 8
+`starting_corner` is where the plot with the lowest range and column is, looking
+at the ortho with north up:
 
-# Output shapefile path
-# The .shp extension will create a shapefile, other files (.shx, .dbf, .prj) are created automatically
-output_shapefile <- "shapefile/My_Trial.shp"
-
-### FIELD ORIENTATION ###
-# These settings help align the fieldmap matrix with your actual field layout
-# Adjust these if plot numbering is incorrect after initial creation
-
-# Starting corner: Where is plot with lowest range and column numbers?
-# Options: "top-left", "top-right", "bottom-left", "bottom-right"
-#
-# Visual guide (viewing orthomosaic with North up):
-#   top-left -------- top-right
-#       |                 |
-#       |     FIELD       |
-#       |                 |
-#   bottom-left ---- bottom-right
-#
-# Default "top-left" means plot 0101 (or lowest numbers) is in top-left
-starting_corner <- "top-left"
-
-# Field orientation: How do rows run in your field?
-# Options: 
-#   "horizontal" - rows run east-west (left-right in image)
-#   "vertical"   - rows run north-south (top-bottom in image)
-#
-# Visual guide:
-#   Horizontal:           Vertical:
-#   ═══════════          ║ ║ ║ ║ ║
-#   ═══════════          ║ ║ ║ ║ ║
-#   ═══════════          ║ ║ ║ ║ ║
-#   (rows run ←→)        (rows run ↑↓)
-#
-field_orientation <- "horizontal"
-
-################################################################################
+```
+  top-left -------- top-right
+      |                 |
+      |     FIELD       |
+      |                 |
+  bottom-left ---- bottom-right
 ```
 
 ---
@@ -206,46 +183,13 @@ if (!all(c("plot", "range", "column") %in% names(DataTable))) {
 }
 
 DataTable <- DataTable %>%
-  select(plot, range, column)
+  dplyr::select(plot, range, column)
 
-# Create field map matrix
-fieldMap <- fieldMap(
-  fieldPlot = DataTable$plot, 
-  fieldRow = DataTable$column, 
-  fieldColumn = DataTable$range, 
-  decreasing = TRUE
-)
+# Plot numbers as they sit in the image (first row = top, first column = left)
+fieldMap <- arrange_plots(DataTable, starting_corner, field_orientation)
 
-cat("\n=== Applying Field Orientation Transformations ===\n")
 cat(sprintf("Starting corner: %s\n", starting_corner))
 cat(sprintf("Field orientation: %s\n", field_orientation))
-
-# Apply transformations based on field orientation
-original_dims <- dim(fieldMap)
-
-# Step 1: Handle field orientation (transpose if vertical)
-if (field_orientation == "vertical") {
-  cat("- Transposing matrix (vertical orientation)\n")
-  fieldMap <- t(fieldMap)
-}
-
-# Step 2: Handle starting corner
-if (starting_corner == "top-right") {
-  cat("- Reversing columns (starting from top-right)\n")
-  fieldMap <- fieldMap[, ncol(fieldMap):1]
-} else if (starting_corner == "bottom-left") {
-  cat("- Reversing rows (starting from bottom-left)\n")
-  fieldMap <- fieldMap[nrow(fieldMap):1, ]
-} else if (starting_corner == "bottom-right") {
-  cat("- Reversing rows and columns (starting from bottom-right)\n")
-  fieldMap <- fieldMap[nrow(fieldMap):1, ncol(fieldMap):1]
-} else if (starting_corner == "top-left") {
-  cat("- No reversal needed (starting from top-left)\n")
-}
-
-# Note: Default fieldMap creation already reverses rows, so we apply ONE more reversal
-# to get back to "normal" top-to-bottom orientation
-fieldMap <- fieldMap[nrow(fieldMap):1, ]
 
 final_dims <- dim(fieldMap)
 cat(sprintf("\nField grid dimensions: %d rows x %d columns\n", 
@@ -294,6 +238,7 @@ EX1.Shape <- fieldShape_render(
   ncols = n_cols, 
   nrows = n_rows, 
   fieldMap = fieldMap,
+  fieldData = as.data.frame(DataTable),  # adds plot, range and column
   PlotID = "plot"
 )
 
@@ -321,7 +266,7 @@ cat(sprintf("Columns in shapefile: %s\n", paste(names(EX1.Shape), collapse = ", 
 
 # Show first few plots
 cat("\nFirst 10 plots:\n")
-print(head(as.data.frame(EX1.Shape) %>% select(-geometry), 10))
+print(head(as.data.frame(EX1.Shape) %>% dplyr::select(-geometry), 10))
 ```
 
 ---
@@ -341,8 +286,7 @@ cat(sprintf("\nSaving shapefile to: %s\n", output_shapefile))
 st_write(
   EX1.Shape, 
   dsn = output_shapefile, 
-  driver = "ESRI Shapefile",
-  append = FALSE  # Overwrite if exists
+  driver = "ESRI Shapefile"
 )
 
 cat("\n✓ Shapefile saved successfully!\n")
@@ -373,7 +317,7 @@ cat("2. Run extract_all_phenotypes_fieldimager.R\n")
    - Check that n_cols and n_rows match your field layout
 
 3. **Memory issues with large images:**
-   - Increase aggregation_factor (e.g., from 4 to 8 or 16)
+   - Increase shapefile_aggregation_factor in the config (e.g., from 8 to 16)
    - Close other applications to free up RAM
 
 ## Quick Diagnostic for plot number:
@@ -384,7 +328,8 @@ After creating shapefile, check these plots manually:
 2. **Find last plot** - Should be in opposite corner
 3. **Check a middle plot** - Verify numbering follows expected pattern
 
-If incorrect, adjust settings and re-run Step 4 & 5.
+If incorrect, change starting_corner or field_orientation in the config, re-run the
+Configuration chunk, then Steps 4 and 5. If you already saved the shapefile, delete it first.
 
 ### Common Field Orientations:
 

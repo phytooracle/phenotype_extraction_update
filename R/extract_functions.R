@@ -14,39 +14,13 @@
 # CONFIGURATION
 ################################################################################
 
-# Used for any setting the config file leaves out
-config_defaults <- list(
-  ms_base_dsm_path       = NA,
-  n_split                = 0,
-  extract_height         = TRUE,
-  height_method          = "DSM0",
-  height_percentiles     = c(0.1, 0.9),
-  rgb_aggregation_factor = 4,
-  ms_aggregation_factor  = 2,
-  rgb_indices            = c("NGRDI", "BGI", "GLI", "BI", "SI", "VARI"),
-  ms_indices             = c("NGRDI", "NDVI", "NDRE", "GNDVI"),
-  ms_soil_ndvi_threshold = 0.3,
-  overwrite              = FALSE
-)
-
-is_unset <- function(x) is.null(x) || length(x) == 0 || is.na(x[1]) || x[1] == ""
-
-#' Read a config file and check its settings
+#' Read a config file and check the extraction settings
 load_config <- function(config_file) {
-  if (!file.exists(config_file)) stop("Config file not found: ", config_file)
-  env <- new.env()
-  sys.source(config_file, envir = env)
-  user <- as.list(env)
-  cfg <- config_defaults
-  cfg[names(user)] <- user   # keeps settings the user set to NULL
-
-  needed <- c("layout", "folder_path", "shapefile_path", "outpath")
-  if (cfg$extract_height && cfg$height_method != "Bimodal") {
-    needed <- c(needed, "base_dsm_path")
+  cfg <- read_config(config_file, needed = c("layout", "folder_path"))
+  if (cfg$extract_height && cfg$height_method != "Bimodal" &&
+      is_unset(cfg$base_dsm_path)) {
+    stop("Not set in ", basename(config_file), ": base_dsm_path")
   }
-  unset <- needed[vapply(needed, function(n) is_unset(cfg[[n]]), logical(1))]
-  if (length(unset) > 0) stop("Not set in config: ", paste(unset, collapse = ", "))
-
   if (!cfg$layout %in% names(flight_finders)) {
     stop(sprintf("Unknown layout '%s'. Available: %s", cfg$layout,
                  paste(names(flight_finders), collapse = ", ")))
@@ -318,9 +292,16 @@ load_shared_data <- function(cfg) {
   }
   plots <- sf::st_read(cfg$shapefile_path, quiet = TRUE)
   if (!"PlotID" %in% names(plots)) stop("The shapefile needs a PlotID field")
-  if (anyNA(plots$PlotID) || anyDuplicated(plots$PlotID)) {
-    stop("PlotID in the shapefile must be unique, with no blanks")
+
+  # Work with row numbers so that plots sharing a PlotID are not mixed together.
+  # process_flight() puts the real PlotIDs back.
+  plot_ids <- plots$PlotID
+  repeated <- unique(plot_ids[duplicated(plot_ids)])
+  if (length(repeated) > 0) {
+    logwarn("PlotIDs used more than once in the shapefile (one row is written for each): %s",
+            paste(repeated, collapse = ", "))
   }
+  plots$PlotID <- seq_len(nrow(plots))
   loginfo("Loaded %d plots", nrow(plots))
 
   load_dsm <- function(path) {
@@ -331,7 +312,7 @@ load_shared_data <- function(cfg) {
   use_base <- cfg$extract_height && cfg$height_method != "Bimodal"
   base <- if (use_base) load_dsm(cfg$base_dsm_path)
   ms_base <- if (use_base) load_dsm(cfg$ms_base_dsm_path)
-  list(plots = plots, base_dsm = base, ms_base_dsm = ms_base)
+  list(plots = plots, plot_ids = plot_ids, base_dsm = base, ms_base_dsm = ms_base)
 }
 
 #' Process every ortho for one flight and write one CSV
@@ -357,6 +338,7 @@ process_flight <- function(orthos, shared, cfg) {
       }
     })
     combined <- Reduce(join_plots, results)
+    combined$PlotID <- shared$plot_ids[combined$PlotID]
     combined <- correct_split_row_columns(combined, cfg$n_split)
     write.csv(combined, output_csv, row.names = FALSE)
     loginfo("Wrote %s", basename(output_csv))

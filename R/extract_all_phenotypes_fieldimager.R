@@ -9,7 +9,9 @@
 #   5. plot_data.Rmd           Explore results
 #   6. generate_report.Rmd     PDF report
 #
-# To run: copy config/template.R, fill it in, then either
+# Every step uses the same config file. To make one, copy config/template.R.
+#
+# To run this step, either
 #   RStudio:   set config_file below, set the working directory to the project
 #              folder, and click Source
 #   Terminal:  Rscript R/extract_all_phenotypes_fieldimager.R config/my_trial.R
@@ -33,6 +35,7 @@ suppressPackageStartupMessages({
   library(dplyr)
   library(logging)
 })
+source("R/config.R")
 source("R/find_flights.R")
 source("R/extract_functions.R")
 

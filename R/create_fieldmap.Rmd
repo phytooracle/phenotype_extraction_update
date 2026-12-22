@@ -21,7 +21,7 @@ This notebook converts a fieldbook (plot assignments without spatial information
 
 **Workflow:**
 1. Load your fieldbook CSV
-2. Specify the number of split row sets (n_split)
+2. Read the number of split row sets (n_split) from the trial config
 3. The script adds empty rows and adjusts column numbers
 4. Outputs a fieldmap CSV ready for shapefile creation
 
@@ -40,27 +40,18 @@ library(janitor)
 
 ---
 # Parameters
-**MODIFY THESE VALUES FOR YOUR FIELD:**
-
 ```{r parameters}
 ################################################################################
-# USER CONFIGURATION
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
 ################################################################################
 
-# Path to your fieldbook CSV
-# Example: "path/to/2025_Tomato_Fieldbook.csv"
-fieldbook_path <- "fieldmaps/2024_Maize_Fieldbook.csv"
-
-# Number of split row SETS in your field (0 if there are none)
-# If you have 2 empty rows every 12 planted rows, set n_split = 1
-# If you have 4 empty rows (2 sets of 2), set n_split = 2
-n_split <- 1
-
-# Output directory for the fieldmap
-# If NULL, saves to a "fieldmaps" folder in the current directory
-output_dir <- NULL
-
-################################################################################
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+cfg <- read_config(config_file, needed = c("fieldbook_path"))
+fieldbook_path <- cfg$fieldbook_path
+n_split        <- cfg$n_split
+output_path    <- cfg$fieldmap_path
+stop_if_exists(output_path, "The fieldmap")
 ```
 
 ---
@@ -75,6 +66,13 @@ if (!file.exists(fieldbook_path)) {
 # Load fieldbook
 fieldbook <- read.csv(fieldbook_path, header = TRUE) %>% 
   clean_names()
+
+# Use the plot number column named in the config
+fieldbook$plot <- fieldbook[[make_clean_names(cfg$plot_col)]]
+missing_cols <- setdiff(c("plot", "range", "column"), names(fieldbook))
+if (length(missing_cols) > 0) {
+  stop("The fieldbook has no column: ", paste(missing_cols, collapse = ", "))
+}
 
 cat(sprintf("Loaded fieldbook with %d plots\n", nrow(fieldbook)))
 cat(sprintf("Column names: %s\n", paste(names(fieldbook), collapse = ", ")))
@@ -116,29 +114,16 @@ if (n_split == 0) {
 
 ```{r create_split_rows}
 if (n_split > 0) {
-  # Generate new rows for each range
-  new_rows <- map_dfr(unique(fieldbook$range), function(range_num) {
-    # For each split row set (1 to n_split)
-    split_data <- map_dfr(1:n_split, function(split_idx) {
-      # Calculate column positions for this split set
-      col1 <- split_idx * between_cols + (split_idx - 1) * 2 + 1
-      col2 <- split_idx * between_cols + (split_idx - 1) * 2 + 2
-      
-      # Create two rows for each split
-      data.frame(
-        range = range_num,
-        column = c(col1, col2),
-        plot = c(
-          paste0("9", split_idx, sprintf("%02d", col1)),
-          paste0("9", split_idx, sprintf("%02d", col2))
-        ),
-        stringsAsFactors = FALSE
-      )
-    })
-    
-    return(split_data)
-  })
-  
+  # Two empty columns after each block of between_cols planted columns
+  first_empty <- seq_len(n_split) * between_cols + (seq_len(n_split) - 1) * 2 + 1
+  new_rows <- expand.grid(range = sort(unique(fieldbook$range)),
+                          column = sort(c(first_empty, first_empty + 1)))
+
+  # Every empty plot gets its own number, above all the real ones: 9001, 9002, ...
+  first_number <- max(9000, 10^nchar(max(as.numeric(fieldbook$plot), na.rm = TRUE)) *
+                        (max(as.numeric(fieldbook$plot), na.rm = TRUE) >= 9000))
+  new_rows$plot <- as.character(first_number + seq_len(nrow(new_rows)))
+
   # Format all columns consistently
   fieldbook <- fieldbook %>%
     mutate(
@@ -151,8 +136,7 @@ if (n_split > 0) {
     mutate(
       range = sprintf("%02d", range),
       column = sprintf("%02d", as.numeric(column)),
-      plot = sprintf("%04s", plot),
-      type = "skip"  # Mark these as skip rows
+            type = "skip"  # Mark these as skip rows
     )
   
   # Combine original fieldbook with new split rows
@@ -200,7 +184,11 @@ fieldmap_numeric <- fieldmap %>%
   mutate(
     range_num = as.numeric(range),
     column_num = as.numeric(column),
-    is_skip = ifelse("type" %in% names(.) & type == "skip", "Skip", "Plot")
+    is_skip = if ("type" %in% names(fieldmap)) {
+      ifelse(type %in% "skip", "Skip", "Plot")
+    } else {
+      "Plot"
+    }
   )
 
 ggplot(fieldmap_numeric, aes(x = column_num, y = range_num)) +
@@ -225,28 +213,11 @@ ggplot(fieldmap_numeric, aes(x = column_num, y = range_num)) +
 # Save Fieldmap
 
 ```{r save_fieldmap}
-# Determine output path
-if (is.null(output_dir)) {
-  output_dir <- "fieldmaps"
-}
-
-# Create output directory if needed
-if (!dir.exists(output_dir)) {
-  dir.create(output_dir, recursive = TRUE)
-  cat(sprintf("Created directory: %s\n", output_dir))
-}
-
-# Generate output filename
-output_filename <- basename(fieldbook_path) %>%
-  stringr::str_replace("book", "map")
-
-output_path <- file.path(output_dir, output_filename)
-
-# Save the fieldmap
+dir.create(dirname(output_path), recursive = TRUE, showWarnings = FALSE)
 write.csv(fieldmap, output_path, row.names = FALSE)
 
 cat(sprintf("\n✓ Fieldmap saved to: %s\n", output_path))
-cat("\nNext step: Use this fieldmap in create_shapefile.Rmd\n")
+cat("\nNext step: create_shapefile.Rmd, with the same config file\n")
 ```
 
 ---

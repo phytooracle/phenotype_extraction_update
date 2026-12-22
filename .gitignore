@@ -13,6 +13,7 @@
 # Trial settings contain lab server paths
 /config/*
 !/config/template.R
+!/config/example_2024_maize.R
 
 # Data files anywhere else
 *.csv

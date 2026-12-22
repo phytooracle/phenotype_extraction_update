@@ -6,7 +6,7 @@ suppressPackageStartupMessages({
   library(FIELDimageR); library(FIELDimageR.Extra); library(terra)
   library(sf); library(dplyr); library(logging); library(testthat)
 })
-source("R/find_flights.R"); source("R/extract_functions.R")
+source("R/config.R"); source("R/find_flights.R"); source("R/extract_functions.R")
 pdf(NULL)
 
 root <- file.path(tempfile("pheno")); dir.create(root)
@@ -157,6 +157,21 @@ test_that("existing results are skipped unless overwrite is TRUE", {
   cat("\noverwrite <- TRUE\n", file = r$cfg, append = TRUE)
   capture.output(again <- suppressMessages(run_pipeline(r$cfg)))
   expect_equal(again$status, "written")
+})
+
+test_that("plots sharing a PlotID stay separate", {
+  dup <- plots; dup$PlotID <- c("0101", "0101", "0103", "0104")
+  # The second one covers only crop, so their cover differs
+  dup <- dup[1:2, ]
+  st_geometry(dup)[2] <- st_as_sfc(st_bbox(c(xmin = 409004, xmax = 409006,
+    ymin = 3660000, ymax = 3660008), crs = 32612))
+  path <- file.path(root, "dup.shp"); st_write(dup, path, quiet = TRUE)
+  r <- run("flat", shapefile_path = path)
+  expect_equal(as.numeric(r$data$PlotID), c(101, 101))
+  expect_equal(r$data$AreaPercentage, c(50, 100), tolerance = 0.05)
+  expect_equal(nrow(r$data), 2)
+  expect_match(paste(readLines(file.path(r$out, "processing.log")), collapse = ""),
+               "used more than once")
 })
 
 test_that("bad settings are refused", {

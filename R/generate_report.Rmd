@@ -25,55 +25,20 @@ source(if (file.exists("load_results.R")) "load_results.R" else "R/load_results.
 
 ```{r config}
 ################################################################################
-# USER CONFIGURATION
+# Which trial? This is the only line to change. All settings are in this file.
+config_file <- "config/my_trial.R"
 ################################################################################
 
-### PATHS ###
-# Folder of CSVs from extract_all_phenotypes_fieldimager.R
-data_folder    <- "path/to/outputs/2025/My_Trial"
-
-# Fieldbook CSV with plot metadata (genotype, treatment, etc.)
-fieldbook_path <- "path/to/fieldbook.csv"
-
-# Output PDF
-out_pdf <- "figures/My_Trial_drone_metrics.pdf"
-
-### FIELDBOOK COLUMNS ###
-genotype_col <- "genotype"   # e.g. "accession" or "entry"
-plot_col     <- "plot"       # e.g. "subplot"
-
-# Which plots to use for the trends. Set filter_col to NULL to use all plots.
-# filter_val can list several values: c("experimental", "check")
-filter_col   <- "type"
-filter_val   <- "experimental"
-
-# Trend curve grouping. NULL color_col uses genotype; NULL linetype_col skips it.
-color_col    <- NULL
-linetype_col <- NULL
-
-### DATA CLEANING (all optional; NULL to skip) ###
-# Dates to leave out: c("06_30_2025")
-exclude_dates <- NULL
-
-# Drop rows with 90th percentile height at or above this many meters
-max_ph_90 <- NULL
-
-# Divide columns by a number on some dates, for flights exported on another scale:
-# list(dates = c("06_13_2025"), divide = c(red_mean = 100, nir_mean = 32768))
-rescale <- NULL
-
-### PDF SIZE (inches) ###
-pdf_width  <- 14
-pdf_height <- 8.5
-
-################################################################################
+source(if (file.exists("config.R")) "config.R" else "R/config.R")
+cfg <- read_config(config_file, needed = c("fieldbook_path"))
 ```
 
 # Load Data
 
 ```{r load_data}
-loaded <- load_results(data_folder, fieldbook_path, genotype_col, plot_col,
-                       filter_col, filter_val, exclude_dates, max_ph_90, rescale)
+loaded <- do.call(load_results, c(list(data_folder = cfg$outpath), cfg[c(
+  "fieldbook_path", "genotype_col", "plot_col", "filter_col", "filter_val",
+  "exclude_dates", "max_ph_90", "rescale")]))
 combine_data <- loaded$all
 plot_data    <- loaded$filtered
 plot_vars    <- loaded$vars
@@ -82,18 +47,18 @@ plot_vars    <- loaded$vars
 # Generate PDF
 
 ```{r generate_pdf}
-dir.create(dirname(out_pdf), recursive = TRUE, showWarnings = FALSE)
-pdf(out_pdf, width = pdf_width, height = pdf_height)
+dir.create(dirname(cfg$report_pdf), recursive = TRUE, showWarnings = FALSE)
+pdf(cfg$report_pdf, width = cfg$pdf_width, height = cfg$pdf_height)
 
 for (v in plot_vars) {
   print(cowplot::plot_grid(
     plot_box(plot_data, v),
-    plot_trend(plot_data, v, color_col, linetype_col),
+    plot_trend(plot_data, v, cfg$color_col, cfg$linetype_col),
     labels = c("A", "B"), ncol = 2
   ))
 }
 
 invisible(dev.off())
 cat(sprintf("PDF written: %s (%d pages)\n",
-            normalizePath(out_pdf), length(plot_vars)))
+            normalizePath(cfg$report_pdf), length(plot_vars)))
 ```
